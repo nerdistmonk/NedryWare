@@ -1,0 +1,3 @@
+#!/bin/bash
+# Read from stdin, sort, and output to stdout
+wl-paste | sort | wl-copy

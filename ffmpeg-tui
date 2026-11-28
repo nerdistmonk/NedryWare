@@ -87,7 +87,7 @@ else
         case "$vcodec" in
             libx264*|libx265*)
                 codec_name=$(echo "$vcodec" | awk '{print $1}')
-                
+
                 # CRF Selection
                 crf_choice=$(printf "Default / Balanced\nCustom CRF Value" | fzf --prompt="Select CRF Mode > ")
                 if [[ "$crf_choice" == "Custom CRF Value" ]]; then
@@ -106,7 +106,7 @@ else
                 ;;
             libsvtav1*)
                 read -rp "Enter AV1 CRF value (default 30): " av1_crf
-                
+
                 av1_preset_choice=$(printf "6 (Default / Balanced)\n4 (Higher Quality / Slower)\n8 (Faster)\nCustom Preset Number..." | fzf --prompt="Select SVT-AV1 Preset > ")
                 if [[ "$av1_preset_choice" == "Custom Preset Number..." ]]; then
                     read -rp "Enter custom preset integer (0-13, default 6): " custom_av1_preset
@@ -169,13 +169,13 @@ else
     fi
 
     # 6. Choose Audio Codec
-    acodec=$(printf "aac (MPEG-4 Audio)\nlibmp3lame (MP3)\nlibopus (Opus)\nflac (Lossless)\nac3 (Dolby Digital)\ncopy (Stream Copy / No Re-encode)\nnone (Video Only)" | fzf --prompt="Select Audio Codec > ")
+    acodec=$(printf "aac (MPEG-4 Audio)\nlibmp3lame (MP3)\nlibopus (Opus)\nlibvorbis (Ogg Vorbis)\npcm_s16le (WAV PCM 16-bit)\npcm_s24le (WAV PCM 24-bit)\nflac (Lossless)\nac3 (Dolby Digital)\ncopy (Stream Copy / No Re-encode)\nnone (Video Only)" | fzf --prompt="Select Audio Codec > ")
     [[ -z "$acodec" ]] && echo -e "${C_YELLOW}Cancelled.${C_RESET}" && exit 0
 
     case "$acodec" in
-        aac*|libmp3lame*|libopus*|ac3*)
+        aac*|libmp3lame*|libopus*|libvorbis*|ac3*)
             codec_name=$(echo "$acodec" | awk '{print $1}')
-            
+
             bitrate_choice=$(printf "64k\n96k\n128k\n160k\n192k\n256k\n320k\nCustom Bitrate..." | fzf --prompt="Select Audio Bitrate > ")
             if [[ "$bitrate_choice" == "Custom Bitrate..." ]]; then
                 read -rp "Enter custom bitrate (e.g., 112k, 224k, 500k): " custom_bitrate
@@ -183,6 +183,10 @@ else
             else
                 acodec_args="-c:a $codec_name -b:a $bitrate_choice"
             fi
+            ;;
+        pcm_*)
+            codec_name=$(echo "$acodec" | awk '{print $1}')
+            acodec_args="-c:a $codec_name"
             ;;
         flac*)
             acodec_args="-c:a flac"
@@ -211,17 +215,17 @@ else
     if [[ "$acodec" != "none (Video Only)" && "$acodec" != "copy (Stream Copy / No Re-encode)" ]]; then
         chan_choice=$(printf "Keep Original\nMono (1 Channel)\nStereo (Joint Stereo / Standard)\nStereo (Forced Discrete / Normal)\n5.1 Surround (6 Channels)\nCustom Channel Layout / Count..." | fzf --prompt="Select Audio Channels & Mode > ")
         case "$chan_choice" in
-            "Mono"*) 
-                channel_arg="-ac 1" 
+            "Mono"*)
+                channel_arg="-ac 1"
                 ;;
-            "Stereo (Joint Stereo"*) 
-                channel_arg="-ac 2" 
+            "Stereo (Joint Stereo"*)
+                channel_arg="-ac 2"
                 ;;
-            "Stereo (Forced Discrete"*) 
-                channel_arg="-ac 2 -stereo_mode forced" 
+            "Stereo (Forced Discrete"*)
+                channel_arg="-ac 2 -stereo_mode forced"
                 ;;
-            "5.1"*) 
-                channel_arg="-ac 6" 
+            "5.1"*)
+                channel_arg="-ac 6"
                 ;;
             "Custom Channel Layout / Count...")
                 read -rp "Enter FFmpeg channel layout or count (e.g., 1, 2, 5.1, quad, 7.1): " custom_chan
@@ -247,7 +251,7 @@ current=1
 
 for file in "${files[@]}"; do
     [[ ! -f "$file" ]] && continue
-    
+
     filename=$(basename -- "$file")
     basename_no_ext="${filename%.*}"
     output_file="${basename_no_ext}.$container"
@@ -263,9 +267,9 @@ for file in "${files[@]}"; do
     fi
 
     echo -e "\n${C_YELLOW}[${current}/${total_files}] Processing:${C_RESET} ${C_CYAN}$filename${C_RESET} -> ${C_GREEN}$output_file${C_RESET}"
-    
-    ffmpeg -i "$file" $vcodec_args $video_filter_arg $acodec_args $sample_rate_arg $channel_arg $subtitle_arg $extra_movflags "$output_file"
-    
+
+    ffmpeg -nostdin -i "$file" $vcodec_args $video_filter_arg $acodec_args $sample_rate_arg $channel_arg $subtitle_arg $extra_movflags "$output_file"
+
     ((current++))
 done
 

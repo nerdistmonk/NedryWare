@@ -1,0 +1,16 @@
+#!/bin/bash
+# Check if a file was provided
+if [ -z "$1" ]; then
+    echo "Usage: $0 <path_to_video_or_gif>"
+    exit 1
+fi
+
+# Run mpv with:
+# --fs: Start in fullscreen
+# --loop-file=inf: Loop the file indefinitely
+# --no-audio: Mute the video
+# --no-osc: Remove the on-screen controller for a cleaner look
+# --video-aspect-override=no: Keeps the original aspect ratio
+# --autofit=100%x100%: Scales to fit the screen size
+# --panscan=1.0: Ensures it fills the screen completely (crops if necessary)
+mpv --fs --loop-file=inf --no-audio --autofit=100%x100% --no-osc "$1"

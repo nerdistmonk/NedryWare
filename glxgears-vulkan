@@ -1,0 +1,2 @@
+#!/bin/sh
+exec vkmark -b shading -b desktop

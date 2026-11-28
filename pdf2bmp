@@ -1,0 +1,2 @@
+#!/bin/sh
+mogrify -resize 800x800 -format bmp "$1"

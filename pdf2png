@@ -1,0 +1,5 @@
+#!/bin/sh
+#mogrify -resize 3000x3000 -format png "$1"
+PDF_FILE="$1"
+PDF_NAME=$(basename "$PDF_FILE" .pdf)
+pdftoppm -png "$PDF_FILE" "page"

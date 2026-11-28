@@ -1,0 +1,23 @@
+#!/bin/bash
+sudo dmesg -C
+sudo journalctl --rotate
+sudo journalctl --vacuum-time=1s
+# Set to "preview" to see what happens, or "clean" to actually delete
+MODE="--clean"
+sudo /media/DATA/Applications/bin/bleachbit
+#$MODE \
+#    bash.* \
+#    deepscan.ds_store \
+#    deepscan.pycache \
+#    deepscan.thumbs_db \
+#    deepscan.tmp \
+#    journald.* \
+#    vim.* \
+#    system.tmp \
+#    system.cache \
+#    system.recent_documents \
+#    system.rotated_logs \
+#    system.trash \
+#    x11.*
+bleachbit
+sudo mc /var/lib/systemd/coredump

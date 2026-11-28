@@ -1,0 +1,6 @@
+#!/bin/bash
+read site
+echo Enter Main Site Address
+read site2
+echo Enter full address to copy
+wget --random-wait -D "$site" -k -nc -np --restrict-file-names=windows -r -l=1 -p -e robots=off -U mozilla "$site2" WHO_Model_List_of_Essential_Medicines

@@ -1,0 +1,51 @@
+#!/bin/bash
+
+# Target directory (defaults to current directory if none provided)
+TARGET_DIR="${1:-.}"
+
+# Resolve absolute path for clear confirmation display
+ABS_PATH="$(realpath "$TARGET_DIR")"
+
+echo "=================================================="
+echo "Target Directory: $ABS_PATH"
+echo "This script will truncate all file names exceeding"
+echo "24 characters in this directory."
+echo "=================================================="
+
+read -p "Do you want to proceed? [y/N] " -n 1 -r
+echo
+if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    echo "Aborted by user."
+    exit 0
+fi
+
+# Navigate into the target directory safely
+cd "$TARGET_DIR" || exit 1
+
+# Loop through all files in the directory (skipping directories)
+for filepath in *; do
+    [ -f "$filepath" ] || continue
+
+    filename="$filepath"
+    extension="${filename##*.}"
+    name_without_ext="${filename%.*}"
+
+    # Check if the name part is longer than 24 characters
+    if [ ${#name_without_ext} -gt 24 ]; then
+        # Truncate the name part to 24 characters
+        new_name_without_ext="${name_without_ext:0:24}"
+        
+        # Re-attach the extension if the file actually has one
+        if [ "$filename" != "$extension" ]; then
+            new_filename="${new_name_without_ext}.${extension}"
+        else
+            new_filename="$new_name_without_ext"
+        fi
+
+        # Rename the file
+        mv -- "$filename" "$new_filename"
+        echo "Renamed: '$filename' -> '$new_filename'"
+    fi
+done
+
+echo "Done!"

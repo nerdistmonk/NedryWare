@@ -1,0 +1,29 @@
+#!/bin/bash
+# PDF Optimizer v1.0 - By N.Monk
+# Change the numerical value to adjust quality
+# Smaller numbers (like 30) work well for 100mb PDFs
+# Whereas for larger PDFs (250mb+) you should set it
+# to 120 or better. (measured in DPI)
+    for file in *.pdf; do
+       folder=$(basename "$file" ".pdf")
+       mkdir -p "${folder}"
+       mkdir -p output
+       pdftoppm -jpeg -r 120 "$file" "${folder}"/pg
+       cd "${folder}"
+       convert *.jpg -auto-orient pictures.pdf
+       cp pictures.pdf ../output/"$file"
+       cd ..
+       rm -rf "${folder}"
+    done
+#
+#
+# UNUSED CODE
+#
+#       echo "Enter Quality Level (Use 30 for Small files, 120 for Bigger files)"
+#       read varname	
+#
+#
+#for file in *.jpg; do
+#    folder=$(basename "$file" ".jpg")
+#    mkdir -p "${folder}" && mv "${folder}".* "${folder}"
+#done

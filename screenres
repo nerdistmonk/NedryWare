@@ -1,0 +1,66 @@
+#!/bin/bash
+
+if ! command -v wlr-randr &> /dev/null; then
+    echo "Error: wlr-randr is not installed." >&2
+    exit 1
+fi
+
+echo "=== Connected Monitors ==="
+mapfile -t monitors < <(wlr-randr | grep -E '^[a-zA-Z0-9_-]+ ".*"$' | awk '{print $1}')
+
+if [ ${#monitors[@]} -eq 0 ]; then
+    echo "No connected monitors found." >&2
+    exit 1
+fi
+
+for i in "${!monitors[@]}"; do
+    echo "$((i+1))) ${monitors[$i]}"
+done
+
+read -p "Select a monitor (number): " mon_choice
+
+if ! [[ "$mon_choice" =~ ^[0-9]+$ ]] || [ "$mon_choice" -lt 1 ] || [ "$mon_choice" -gt "${#monitors[@]}" ]; then
+    echo "Invalid selection." >&2
+    exit 1
+fi
+
+selected_monitor="${monitors[$((mon_choice-1))]}"
+echo "You selected: $selected_monitor"
+echo ""
+
+echo "=== Available Modes for $selected_monitor ==="
+mapfile -t raw_modes < <(wlr-randr --output "$selected_monitor" | grep -E '^\s+[0-9]+x[0-9]+')
+
+if [ ${#raw_modes[@]} -eq 0 ]; then
+    echo "Could not find modes for $selected_monitor." >&2
+    exit 1
+fi
+
+for i in "${!raw_modes[@]}"; do
+    clean_mode="$(echo "${raw_modes[$i]}" | xargs)"
+    echo "$((i+1))) $clean_mode"
+done
+
+read -p "Select a mode (number): " mode_choice
+
+if ! [[ "$mode_choice" =~ ^[0-9]+$ ]] || [ "$mode_choice" -lt 1 ] || [ "$mode_choice" -gt "${#raw_modes[@]}" ]; then
+    echo "Invalid selection." >&2
+    exit 1
+fi
+
+# Safely extract resolution ($1) and exact refresh rate value ($3)
+chosen_line="$(echo "${raw_modes[$((mode_choice-1))]}" | xargs)"
+resolution=$(echo "$chosen_line" | awk '{print $1}')
+refresh_rate=$(echo "$chosen_line" | awk '{print $3}' | tr -d ',')
+
+target_mode="${resolution}@${refresh_rate}"
+
+echo "Applying $target_mode to $selected_monitor..."
+wlr-randr --output "$selected_monitor" --mode "$target_mode"
+
+if [ $? -eq 0 ]; then
+    echo "Mode changed successfully!"
+else
+    echo "Failed to change mode. The hardware rejected this timing." >&2
+    exit 1
+fi

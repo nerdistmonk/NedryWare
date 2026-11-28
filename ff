@@ -1,0 +1,4 @@
+#!/bin/bash
+echo Enter Search Query
+read DATA
+find . -name "*$DATA*" -printf "%s\t%p\n"
