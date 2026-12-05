@@ -33,10 +33,6 @@ MD5 detects accidental corruption, not deliberate tampering.
 - **drive-manager** - Pick a partition in fzf to mount it, or unmount it if it is already mounted. Uses `udisksctl`; works with USB drives.
 - **eject** - Lists drives, asks for a device name (`sdX`) and powers it off for safe removal.
 
-## Disc images (CHD)
-
-**cuechd**, **gdichd**, **cdichd**, **isochd** - Convert every `.cue`, `.gdi`, `.cdi` or `.iso` file in the current folder, and up to two folders down, to compressed `.chd` images. Needs `chdman` (from MAME).
-
 ## Packages (pacman)
 
 - **pacmaster** - Browse installed packages, largest first, with details in a side panel. Keys:
