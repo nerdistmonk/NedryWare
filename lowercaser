@@ -10,7 +10,7 @@ if [[ ! $confirm =~ ^[Yy]$ ]]; then
         echo "Stopped. Nothing was renamed."
         exit 1
 fi
-find * -depth -type d | while read x
+find * -depth -type d | while IFS= read -r x
 do
         # Translate Caps to Small letters
         y=$(echo "$x" | tr '[A-Z ]' '[a-z ]');
@@ -23,24 +23,33 @@ do
         # check if the source and destination is the same
         if [ "$x" != "$y" ]; then
 
-                # move directory files before deleting
-                ls -A "$x" | while read i
+                # move directory files before deleting, never overwriting
+                ls -A "$x" | while IFS= read -r i
                 do
-                  mv "$x"/"$i" "$y";
+                  if [ -e "$y/$i" ] || [ -L "$y/$i" ]; then
+                          echo "Skipped: '$x/$i' ('$y/$i' already exists)"
+                  else
+                          mv "$x"/"$i" "$y";
+                  fi
                 done
-                rmdir "$x";
+                rmdir "$x" 2>/dev/null || echo "Left in place: '$x' (it still holds skipped items)"
 
         fi
 
 done
 
 # Rename all files
-find * -type f | while read x ;
+find * -type f | while IFS= read -r x ;
 do
         # Translate Caps to Small letters
         y=$(echo "$x" | tr '[A-Z ]' '[a-z ]');
         if [ "$x" != "$y" ]; then
-                mv "$x" "$y";
+                # never overwrite a different file that already has the name
+                if { [ -e "$y" ] || [ -L "$y" ]; } && [ ! "$x" -ef "$y" ]; then
+                        echo "Skipped: '$x' ('$y' already exists)"
+                else
+                        mv "$x" "$y";
+                fi
         fi
 done
 

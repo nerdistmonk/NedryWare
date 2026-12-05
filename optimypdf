@@ -5,15 +5,14 @@
 # Whereas for larger PDFs (250mb+) you should set it
 # to 120 or better. (measured in DPI)
     for file in *.pdf; do
-       folder=$(basename "$file" ".pdf")
-       mkdir -p "${folder}"
+       # Work in a new, uniquely named folder so an existing folder with
+       # the same name as the PDF is never touched or deleted.
+       workdir=$(mktemp -d ./.optimypdf.XXXXXX) || exit 1
        mkdir -p output
-       pdftoppm -jpeg -r 120 "$file" "${folder}"/pg
-       cd "${folder}"
-       convert *.jpg -auto-orient pictures.pdf
-       cp pictures.pdf ../output/"$file"
-       cd ..
-       rm -rf "${folder}"
+       pdftoppm -jpeg -r 120 "$file" "$workdir"/pg
+       convert "$workdir"/*.jpg -auto-orient "$workdir"/pictures.pdf
+       cp "$workdir"/pictures.pdf output/"$file"
+       rm -rf "$workdir"
     done
 #
 #

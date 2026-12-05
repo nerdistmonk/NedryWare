@@ -42,6 +42,12 @@ for filepath in *; do
             new_filename="$new_name_without_ext"
         fi
 
+        # Never overwrite: two long names can shorten to the same name
+        if [ -e "$new_filename" ] || [ -L "$new_filename" ]; then
+            echo "Skipped: '$filename' ('$new_filename' already exists)"
+            continue
+        fi
+
         # Rename the file
         mv -- "$filename" "$new_filename"
         echo "Renamed: '$filename' -> '$new_filename'"

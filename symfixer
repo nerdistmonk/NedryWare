@@ -1,8 +1,9 @@
 #!/bin/sh
 find "$1" -maxdepth 1 -type l | while read -r link; do
     target=$(readlink "$link")
-    # Only act if the target is an absolute path that doesn't exist locally
-    if [[ ! -e "$target" ]]; then
+    # Only act if the link is broken. Testing the link itself resolves a
+    # relative target from the link's folder, not from where this runs.
+    if [ ! -e "$link" ]; then
         filename=$(basename "$target")
         ln -sf "$filename" "$link"
         echo "Fixed: $link -> $filename"
