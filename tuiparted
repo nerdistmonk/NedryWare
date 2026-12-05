@@ -27,6 +27,22 @@ get_partition_path() {
     fi
 }
 
+list_part_nums() {
+    parted -m -s "$1" print 2>/dev/null | awk -F: '$1 ~ /^[0-9]+$/ {print $1}' | sort
+}
+
+# Each menu action runs in a subshell whose EXIT trap calls this, so a
+# temporary mount is never left behind when a command fails.
+TEMP_MNT=""
+cleanup_temp_mount() {
+    [[ -z "$TEMP_MNT" ]] && return 0
+    if findmnt -M "$TEMP_MNT" >/dev/null 2>&1; then
+        umount "$TEMP_MNT" || { echo "Could not unmount $TEMP_MNT"; return 0; }
+    fi
+    rmdir "$TEMP_MNT" 2>/dev/null || true
+    TEMP_MNT=""
+}
+
 ensure_unmounted() {
     local dev="$1"
     if findmnt -n "$dev" >/dev/null 2>&1; then
@@ -79,15 +95,25 @@ select_partition() {
 
 select_free_space() {
     local disk="$1"
-    local free_space
-    free_space=$(parted -m -s "$disk" unit MiB print free 2>/dev/null | grep ':free;' || true)
+    local sector_size free_space
+    sector_size=$(blockdev --getss "$disk")
+    # Work in sectors because parted rounds MiB values. Starts are aligned up
+    # to 1MiB, and gaps smaller than 1MiB (alignment slack) are not offered.
+    free_space=$(parted -m -s "$disk" unit s print free 2>/dev/null | grep ':free;' | awk -F':' -v ss="$sector_size" '
+        {
+            s = $2 + 0; e = $3 + 0; mib = 1048576 / ss
+            a = (s % mib) ? (int(s / mib) + 1) * mib : s
+            if (a < mib) a = mib
+            if (e - a + 1 >= mib)
+                printf "Start: %.2fMiB  End: %.2fMiB  Size: %.2fMiB  [sectors %.0f-%.0f]\n", a / mib, (e + 1) / mib, (e - a + 1) / mib, a, e
+        }' || true)
 
     if [[ -z "$free_space" ]]; then
         echo "No unallocated space found on $disk." >&2
         return 1
     fi
 
-    echo "$free_space" | awk -F':' '{printf "Start: %-10s End: %-10s Size: %s\n", $2, $3, $4}' | fzf --prompt="Select Unallocated Space > " || true
+    echo "$free_space" | fzf --prompt="Select Unallocated Space > " || true
 }
 
 create_partition_table() {
@@ -178,6 +204,16 @@ take_ownership() {
     local target_group
     target_group=$(id -gn "$target_user")
 
+    local part_fstype
+    part_fstype=$(lsblk -no FSTYPE "$part" || true)
+    case "$part_fstype" in
+        vfat|exfat|ntfs|ntfs3|msdos)
+            echo "$part is $part_fstype, which doesn't store file owners, so ownership can't be changed."
+            echo "Mount it with the uid= and gid= options to make it yours instead."
+            return 0
+            ;;
+    esac
+
     local mountpoint
     mountpoint=$(findmnt -n -o TARGET "$part" || true)
     local temp_mounted=false
@@ -191,6 +227,7 @@ take_ownership() {
                 rmdir "$mountpoint"
                 return 0
             fi
+            TEMP_MNT="$mountpoint"
             temp_mounted=true
         else
             return 0
@@ -237,34 +274,44 @@ check_repair_fs() {
         return 0
     fi
 
+    local check_only=false
+    [[ "$mode" == "Check Only (Safe / Read-Only)" ]] && check_only=true
+
+    # Checkers return non-zero when they find problems, so record the exit
+    # code instead of letting set -e end the action.
+    local rc=0
     case "$fstype" in
         ext2|ext3|ext4)
-            if [[ "$mode" == "Check Only (Safe / Read-Only)" ]]; then
-                fsck.ext4 -f -n "$part"
+            if [[ "$check_only" == "true" ]]; then
+                fsck.ext4 -f -n "$part" || rc=$?
             else
-                fsck.ext4 -f -p "$part" || fsck.ext4 -f -y "$part"
+                fsck.ext4 -f -p "$part" || rc=$?
+                if (( rc >= 4 )); then
+                    rc=0
+                    fsck.ext4 -f -y "$part" || rc=$?
+                fi
             fi
             ;;
         xfs)
-            if [[ "$mode" == "Check Only (Safe / Read-Only)" ]]; then
-                xfs_repair -n "$part"
+            if [[ "$check_only" == "true" ]]; then
+                xfs_repair -n "$part" || rc=$?
             else
-                xfs_repair "$part"
+                xfs_repair "$part" || rc=$?
             fi
             ;;
         vfat|fat32|fat16|fat)
-            if [[ "$mode" == "Check Only (Safe / Read-Only)" ]]; then
-                fsck.vfat -v -n "$part"
+            if [[ "$check_only" == "true" ]]; then
+                fsck.vfat -v -n "$part" || rc=$?
             else
-                fsck.vfat -v -a "$part"
+                fsck.vfat -v -a "$part" || rc=$?
             fi
             ;;
         ntfs)
             if command -v ntfsfix >/dev/null 2>&1; then
-                if [[ "$mode" == "Check Only (Safe / Read-Only)" ]]; then
-                    ntfsfix -n "$part"
+                if [[ "$check_only" == "true" ]]; then
+                    ntfsfix -n "$part" || rc=$?
                 else
-                    ntfsfix "$part"
+                    ntfsfix "$part" || rc=$?
                 fi
             else
                 echo "ntfsfix command not found. Please install ntfs-3g."
@@ -277,7 +324,17 @@ check_repair_fs() {
             ;;
     esac
 
-    echo "Filesystem check/repair completed."
+    echo
+    if (( rc == 0 )); then
+        echo "Filesystem check/repair completed. No problems were reported."
+    elif [[ "$fstype" == ext* && "$check_only" == "false" ]] && (( rc < 4 )); then
+        echo "Filesystem check/repair completed. Errors were found and fixed."
+    elif [[ "$check_only" == "true" ]]; then
+        echo "The check found problems (exit code $rc). See the output above."
+        echo "Run 'Check & Automatically Repair' to fix them."
+    else
+        echo "The repair reported problems it could not fix (exit code $rc). See the output above."
+    fi
 }
 
 create_tar_dump() {
@@ -296,6 +353,7 @@ create_tar_dump() {
                 rmdir "$mountpoint"
                 return 0
             fi
+            TEMP_MNT="$mountpoint"
             temp_mounted=true
         else
             return 0
@@ -335,7 +393,6 @@ create_tar_dump() {
     fi
 
     EXCLUDES=(
-        --exclude="$TAR_PATH"
         --exclude="./proc/*" --exclude="./proc/.*"
         --exclude="./tmp/*" --exclude="./tmp/.*"
         --exclude="./mnt/*" --exclude="./mnt/.*"
@@ -351,23 +408,32 @@ create_tar_dump() {
         EXCLUDES+=(--exclude="./home/*" --exclude="./home/.*")
     fi
 
+    # tar sees paths relative to the mountpoint, so the archive has to be
+    # excluded as ./<path>, matched literally in case the name has wildcards.
+    local archive_real mount_base
+    archive_real=$(realpath -m -- "$TAR_PATH")
+    mount_base="${mountpoint%/}/"
+    if [[ "$archive_real" == "$mount_base"* ]]; then
+        EXCLUDES+=(--no-wildcards --exclude="./${archive_real#"$mount_base"}" --wildcards)
+    fi
+
     if confirm "Start tar backup of $part to '$TAR_PATH'?"; then
         echo "Creating tar archive..."
         case "$FORMAT" in
             "raw (.tar)")
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf "$TAR_PATH" -C "$mountpoint" .
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf "$TAR_PATH" -C "$mountpoint" .
                 ;;
             "gzip (.tar.gz)")
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | gzip -c > "$TAR_PATH"
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | gzip -c > "$TAR_PATH"
                 ;;
             "bzip2 (.tar.bz2)")
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | bzip2 -c > "$TAR_PATH"
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | bzip2 -c > "$TAR_PATH"
                 ;;
             "xz (.tar.xz)")
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | xz -c > "$TAR_PATH"
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | xz -c > "$TAR_PATH"
                 ;;
             "zstd (.tar.zst)")
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | zstd -c > "$TAR_PATH"
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | zstd -c > "$TAR_PATH"
                 ;;
             "7z (.tar.7z)")
                 if ! command -v 7z >/dev/null 2>&1; then
@@ -375,7 +441,9 @@ create_tar_dump() {
                     [[ "$temp_mounted" == "true" ]] && { umount "$mountpoint"; rmdir "$mountpoint"; }
                     return 0
                 fi
-                tar --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | 7z a -si "$TAR_PATH"
+                # 7z adds to an existing archive instead of replacing it.
+                rm -f -- "$TAR_PATH"
+                tar --one-file-system --acls --xattrs --warning='no-file-ignored' "${EXCLUDES[@]}" -cpf - -C "$mountpoint" . | 7z a -si "$TAR_PATH"
                 ;;
         esac
         echo "Tar dump created successfully at '$TAR_PATH'."
@@ -399,6 +467,11 @@ restore_tar_dump() {
         return 0
     fi
 
+    if [[ "$TAR_PATH" == *.7z ]] && ! command -v 7z >/dev/null 2>&1; then
+        echo "Error: '7z' command not found. Please install p7zip / 7zip."
+        return 0
+    fi
+
     local mountpoint
     mountpoint=$(findmnt -n -o TARGET "$part" || true)
     local temp_mounted=false
@@ -412,6 +485,7 @@ restore_tar_dump() {
                 rmdir "$mountpoint"
                 return 0
             fi
+            TEMP_MNT="$mountpoint"
             temp_mounted=true
         else
             return 0
@@ -420,29 +494,33 @@ restore_tar_dump() {
 
     echo "Target Location: $mountpoint"
 
-    if confirm "Wipe existing contents in $mountpoint before restoring?"; then
-        echo "Cleaning target directory..."
-        if [[ -n "$mountpoint" && "$mountpoint" != "/" ]]; then
-            find "$mountpoint" -mindepth 1 -delete 2>/dev/null || true
-        fi
-    fi
-
     if confirm "Restore archive '$TAR_PATH' onto $part ($mountpoint)?"; then
+        if confirm "Wipe existing contents in $mountpoint before restoring?"; then
+            if [[ "$mountpoint" == "/" ]]; then
+                echo "Not wiping / (the running system). Restoring over the existing files."
+            elif [[ "$(stat -c %d -- "$TAR_PATH")" == "$(stat -c %d -- "$mountpoint")" ]]; then
+                echo "The archive is stored on $part itself, so wiping would delete it. Restore cancelled."
+                [[ "$temp_mounted" == "true" ]] && { umount "$mountpoint"; rmdir "$mountpoint"; }
+                return 0
+            else
+                echo "Cleaning target directory..."
+                # -xdev keeps the wipe off other drives mounted inside this one.
+                find "$mountpoint" -xdev -mindepth 1 -delete 2>/dev/null || true
+            fi
+        fi
+
         echo "Extracting tar archive..."
+        # --numeric-owner keeps the archive's user IDs instead of matching names
+        # against this system, and --xattrs-include restores file capabilities.
         case "$TAR_PATH" in
             *.zst)
-                zstd -dc "$TAR_PATH" | tar --acls --xattrs -xpf - -C "$mountpoint"
+                zstd -dc "$TAR_PATH" | tar --acls --xattrs --xattrs-include='*' --numeric-owner -xpf - -C "$mountpoint"
                 ;;
             *.7z)
-                if ! command -v 7z >/dev/null 2>&1; then
-                    echo "Error: '7z' command not found. Please install p7zip / 7zip."
-                    [[ "$temp_mounted" == "true" ]] && { umount "$mountpoint"; rmdir "$mountpoint"; }
-                    return 0
-                fi
-                7z x -so "$TAR_PATH" | tar --acls --xattrs -xpf - -C "$mountpoint"
+                7z x -so "$TAR_PATH" | tar --acls --xattrs --xattrs-include='*' --numeric-owner -xpf - -C "$mountpoint"
                 ;;
             *)
-                tar --acls --xattrs -xpf "$TAR_PATH" -C "$mountpoint"
+                tar --acls --xattrs --xattrs-include='*' --numeric-owner -xpf "$TAR_PATH" -C "$mountpoint"
                 ;;
         esac
         echo "Tar dump restored successfully to $part."
@@ -541,7 +619,12 @@ unmount_disk_image() {
     if [[ -n "$mounts" ]]; then
         echo "Unmounting associated mount points..."
         while read -r mpoint; do
-            [[ -n "$mpoint" ]] && umount "$mpoint" || true
+            [[ -z "$mpoint" ]] && continue
+            if ! umount "$mpoint"; then
+                echo "Could not unmount $mpoint, so $loop_dev was left attached."
+                echo "Close anything using it (a terminal or file manager open there) and try again."
+                return 0
+            fi
         done <<< "$mounts"
     fi
 
@@ -613,11 +696,13 @@ wipe_storage() {
             ;;
         "Zero Fill Pass (dd /dev/zero)")
             wipefs -a -f "$target_dev" 2>/dev/null || true
-            dd if=/dev/zero of="$target_dev" bs=4M status=progress conv=fsync 2>/dev/null || true
+            # Writing exactly the device size avoids dd's expected "No space
+            # left" error, so real errors are no longer hidden.
+            dd if=/dev/zero of="$target_dev" bs=4M iflag=count_bytes,fullblock count="$(blockdev --getsize64 "$target_dev")" status=progress conv=fsync
             ;;
         "Random Data Pass (dd /dev/urandom)")
             wipefs -a -f "$target_dev" 2>/dev/null || true
-            dd if=/dev/urandom of="$target_dev" bs=4M status=progress conv=fsync 2>/dev/null || true
+            dd if=/dev/urandom of="$target_dev" bs=4M iflag=count_bytes,fullblock count="$(blockdev --getsize64 "$target_dev")" status=progress conv=fsync
             ;;
         "SSD / NVMe Fast Discard (blkdiscard)")
             if command -v blkdiscard >/dev/null 2>&1; then
@@ -656,221 +741,237 @@ while true; do
             break
         fi
 
-        case "$ACTION" in
-            "Create Partition")
-                FREE_LINE=$(select_free_space "$DISK")
-                if [[ -n "$FREE_LINE" ]]; then
-                    START_MIB=$(echo "$FREE_LINE" | awk '{print $2}')
-                    END_MIB=$(echo "$FREE_LINE" | awk '{print $4}')
-                    MAX_SIZE=$(echo "$FREE_LINE" | awk '{print $6}')
+        # Run the action in a subshell so a failing command ends only this
+        # action and returns to the menu, instead of exiting tuiparted.
+        set +e
+        (
+            trap cleanup_temp_mount EXIT
+            set -e
+            case "$ACTION" in
+                "Create Partition")
+                    FREE_LINE=$(select_free_space "$DISK" || true)
+                    if [[ -n "$FREE_LINE" ]]; then
+                        START_MIB=$(echo "$FREE_LINE" | awk '{print $2}')
+                        END_MIB=$(echo "$FREE_LINE" | awk '{print $4}')
+                        MAX_SIZE=$(echo "$FREE_LINE" | awk '{print $6}')
+                        read -r START_S END_S <<< "$(echo "$FREE_LINE" | sed 's/.*\[sectors \([0-9]*\)-\([0-9]*\)\]$/\1 \2/')"
+                        SECTOR_SIZE=$(blockdev --getss "$DISK")
 
-                    START_VAL=$(echo "$START_MIB" | sed 's/MiB//' | cut -d. -f1)
-                    if [[ -z "$START_VAL" ]] || [[ "$START_VAL" -lt 1 ]]; then
-                        START_MIB="1MiB"
-                        START_VAL=1
-                    fi
+                        echo "Selected region: $START_MIB to $END_MIB (Available: $MAX_SIZE)"
+                        read -r -p "Enter partition size (e.g. 500MiB, 20GiB, or press Enter for ALL [$MAX_SIZE]): " REQ_SIZE
 
-                    echo "Selected region: $START_MIB to $END_MIB (Available: $MAX_SIZE)"
-                    read -r -p "Enter partition size (e.g. 500MiB, 20GiB, or press Enter for ALL [$MAX_SIZE]): " REQ_SIZE
-
-                    if [[ -z "$REQ_SIZE" ]] || [[ "$REQ_SIZE" == "100%" ]]; then
-                        TARGET_END="100%"
-                    else
-                        if [[ "$REQ_SIZE" =~ [Gg][Ii]?[Bb]$ ]]; then
-                            NUM=$(echo "$REQ_SIZE" | sed 's/[^0-9.]//g')
-                            ADD_MIB=$(awk "BEGIN {print int($NUM * 1024)}")
-                            TARGET_END="$((START_VAL + ADD_MIB))MiB"
-                        elif [[ "$REQ_SIZE" =~ [Mm][Ii]?[Bb]$ ]]; then
-                            NUM=$(echo "$REQ_SIZE" | sed 's/[^0-9.]//g')
-                            TARGET_END="$((START_VAL + NUM))MiB"
+                        # End sector of the new partition. A plain number means MiB;
+                        # M/MB/MiB, G/GB/GiB, etc. are all treated as binary units.
+                        END_SECTOR=""
+                        if [[ -z "$REQ_SIZE" ]] || [[ "$REQ_SIZE" == "100%" ]]; then
+                            END_SECTOR="$END_S"
+                        elif [[ "$REQ_SIZE" =~ ^([0-9]+([.][0-9]+)?)[[:space:]]*(([KkMmGgTt])([Ii]?[Bb])?)?$ ]]; then
+                            END_SECTOR=$(awk -v s="$START_S" -v e="$END_S" -v ss="$SECTOR_SIZE" -v n="${BASH_REMATCH[1]}" -v u="${BASH_REMATCH[4]}" 'BEGIN {
+                                u = tolower(u); m = 1048576
+                                if (u == "k") m = 1024; else if (u == "g") m = 1073741824; else if (u == "t") m = 1099511627776
+                                count = int(n * m / ss)
+                                if (count < 1 || s + count - 1 > e) exit 1
+                                printf "%.0f\n", s + count - 1
+                            }') || END_SECTOR=""
+                            [[ -z "$END_SECTOR" ]] && echo "'$REQ_SIZE' is too small or doesn't fit in the selected region ($MAX_SIZE available)."
                         else
-                            TARGET_END="$REQ_SIZE"
-                        fi
-                    fi
-
-                    FS_TYPE=$(printf "ext4\nxfs\nfat32 (EFI / System)\nntfs\nnone (unformatted)" | fzf --prompt="Select Filesystem > " || true)
-                    if [[ -n "$FS_TYPE" ]]; then
-                        FS_TYPE=$(echo "$FS_TYPE" | awk '{print $1}')
-                        IS_ESP="n"
-                        if [[ "$FS_TYPE" == "fat32" ]]; then
-                            if confirm "Set 'esp' / boot flag on this partition (for UEFI booting)?"; then
-                                IS_ESP="y"
-                            fi
+                            echo "Couldn't understand '$REQ_SIZE'. Use a number with an optional unit, e.g. 500MiB or 20GiB."
                         fi
 
-                        if confirm "Create partition from $START_MIB to $TARGET_END ($FS_TYPE)?"; then
-                            parted -s "$DISK" mkpart primary "$START_MIB" "$TARGET_END"
-                            partprobe "$DISK" 2>/dev/null || true
-                            udevadm settle
-
-                            PART=$(lsblk -plno NAME,TYPE "$DISK" | awk '$2=="part" {print $1}' | tail -n 1)
-                            PART_NUM=$(echo "$PART" | grep -o '[0-9]*$')
-
-                            if [[ "$IS_ESP" == "y" ]]; then
-                                parted -s "$DISK" set "$PART_NUM" esp on
-                            fi
-
-                            case "$FS_TYPE" in
-                                ext4)  mkfs.ext4 -F "$PART" ;;
-                                xfs)   mkfs.xfs -f "$PART" ;;
-                                fat32) mkfs.vfat -F 32 "$PART" ;;
-                                ntfs)  mkfs.ntfs -f "$PART" ;;
-                                none)  echo "Partition created without formatting." ;;
-                            esac
-                            echo "Partition $PART successfully configured."
+                        if [[ -n "$END_SECTOR" ]]; then
+                            PART_SIZE=$(awk -v s="$START_S" -v e="$END_SECTOR" -v ss="$SECTOR_SIZE" 'BEGIN { printf "%.2fMiB", (e - s + 1) * ss / 1048576 }')
+                            FS_TYPE=$(printf "ext4\nxfs\nfat32 (EFI / System)\nntfs\nnone (unformatted)" | fzf --prompt="Select Filesystem > " || true)
+                        else
+                            FS_TYPE=""
                         fi
-                    fi
-                fi
-                ;;
-
-            "Create Partition Table (GPT/MBR)")
-                create_partition_table "$DISK"
-                ;;
-
-            "Format Partition")
-                PART=$(select_partition "$DISK")
-                if [[ -n "$PART" ]]; then
-                    if ensure_unmounted "$PART"; then
-                        FS=$(printf "ext4\nxfs\nfat32\nntfs" | fzf --prompt="Select Filesystem > " || true)
-                        if [[ -n "$FS" ]]; then
-                            if confirm "FORMAT $PART as $FS? ALL DATA WILL BE LOST."; then
-                                case "$FS" in
-                                    "fat32") mkfs.vfat -F 32 "$PART" ;;
-                                    "ntfs")  mkfs.ntfs -f "$PART" ;;
-                                    "xfs")   mkfs.xfs -f "$PART" ;;
-                                    "ext4")  mkfs.ext4 -F "$PART" ;;
-                                esac
-                                echo "Successfully formatted $PART as $FS."
-                            fi
-                        fi
-                    fi
-                fi
-                ;;
-
-            "Label Filesystem")
-                PART=$(select_partition "$DISK")
-                [[ -n "$PART" ]] && label_filesystem "$PART"
-                ;;
-
-            "Take Ownership")
-                PART=$(select_partition "$DISK")
-                [[ -n "$PART" ]] && take_ownership "$PART"
-                ;;
-
-            "Check / Repair Filesystem")
-                PART=$(select_partition "$DISK")
-                [[ -n "$PART" ]] && check_repair_fs "$PART"
-                ;;
-
-            "Create Tar Dump (OS Backup)")
-                PART=$(select_partition "$DISK")
-                [[ -n "$PART" ]] && create_tar_dump "$PART"
-                ;;
-
-            "Restore Tar Dump")
-                PART=$(select_partition "$DISK")
-                [[ -n "$PART" ]] && restore_tar_dump "$PART"
-                ;;
-
-            "Wipe Storage (Disk / Partition)")
-                wipe_storage "$DISK"
-                ;;
-
-            "Delete Partition")
-                PART=$(select_partition "$DISK")
-                if [[ -n "$PART" ]]; then
-                    if ensure_unmounted "$PART"; then
-                        NUM=$(echo "$PART" | grep -o '[0-9]*$')
-                        if confirm "DELETE $PART? This is irreversible."; then
-                            parted -s "$DISK" rm "$NUM"
-                            partprobe "$DISK" 2>/dev/null || true
-                            udevadm settle
-                            echo "Deleted partition $PART."
-                        fi
-                    fi
-                fi
-                ;;
-
-            "Toggle ESP/Boot Flag")
-                PART=$(select_partition "$DISK")
-                if [[ -n "$PART" ]]; then
-                    NUM=$(echo "$PART" | grep -o '[0-9]*$')
-                    CURRENT_STATE=$(parted -s "$DISK" print | grep "^ $NUM" | grep -o "esp" || true)
-
-                    if [[ -n "$CURRENT_STATE" ]]; then
-                        ACTION_FLAG="off"
-                    else
-                        ACTION_FLAG="on"
-                    fi
-
-                    if confirm "Set 'esp' flag to '$ACTION_FLAG' on $PART?"; then
-                        parted -s "$DISK" set "$NUM" esp "$ACTION_FLAG"
-                        echo "Partition $PART 'esp' flag set to $ACTION_FLAG."
-                    fi
-                fi
-                ;;
-
-            "Create Disk Image (Backup)")
-                echo "=== Create Disk Image from $DISK ==="
-                if ensure_disk_unmounted "$DISK"; then
-                    read -r -e -p "Enter destination image file path (e.g., /mnt/backup.img.gz): " IMG_PATH
-                    if [[ -n "$IMG_PATH" ]]; then
-                        IMG_DIR=$(dirname "$IMG_PATH")
-                        if [[ -d "$IMG_DIR" ]]; then
-                            CONFIRM_WRITE=true
-                            if [[ -f "$IMG_PATH" ]]; then
-                                confirm "File '$IMG_PATH' already exists. Overwrite?" || CONFIRM_WRITE=false
-                            fi
-
-                            if [[ "$CONFIRM_WRITE" == "true" ]]; then
-                                FORMAT=$(printf "raw (.img)\ngzip (.img.gz)\nbzip2 (.img.bz2)\nxz (.img.xz)\nzstd (.img.zst)\n7z (.img.7z)" | fzf --prompt="Select Compression Format > " || true)
-                                if [[ -n "$FORMAT" ]]; then
-                                    if confirm "Start imaging $DISK to '$IMG_PATH'?"; then
-                                        case "$FORMAT" in
-                                            "raw (.img)")       dd if="$DISK" of="$IMG_PATH" bs=4M status=progress conv=fsync ;;
-                                            "gzip (.img.gz)")   dd if="$DISK" bs=4M status=progress | gzip -c > "$IMG_PATH" ;;
-                                            "bzip2 (.img.bz2)") dd if="$DISK" bs=4M status=progress | bzip2 -c > "$IMG_PATH" ;;
-                                            "xz (.img.xz)")     dd if="$DISK" bs=4M status=progress | xz -c > "$IMG_PATH" ;;
-                                            "zstd (.img.zst)")  dd if="$DISK" bs=4M status=progress | zstd -c > "$IMG_PATH" ;;
-                                            "7z (.img.7z)")
-                                                if command -v 7z >/dev/null 2>&1; then
-                                                    dd if="$DISK" bs=4M status=progress | 7z a -si "$IMG_PATH"
-                                                else
-                                                    echo "Error: '7z' command not found."
-                                                fi
-                                                ;;
-                                        esac
-                                        echo "Disk image backup created successfully at '$IMG_PATH'."
-                                    fi
+                        if [[ -n "$FS_TYPE" ]]; then
+                            FS_TYPE=$(echo "$FS_TYPE" | awk '{print $1}')
+                            IS_ESP="n"
+                            if [[ "$FS_TYPE" == "fat32" ]]; then
+                                if confirm "Set 'esp' / boot flag on this partition (for UEFI booting)?"; then
+                                    IS_ESP="y"
                                 fi
                             fi
-                        else
-                            echo "Directory '$IMG_DIR' does not exist."
+
+                            if confirm "Create a $PART_SIZE partition starting at $START_MIB ($FS_TYPE)?"; then
+                                NUMS_BEFORE=$(list_part_nums "$DISK")
+                                parted -s "$DISK" mkpart primary "${START_S}s" "${END_SECTOR}s"
+                                partprobe "$DISK" 2>/dev/null || true
+                                udevadm settle
+
+                                # The new partition is the number that wasn't there before;
+                                # it isn't necessarily the last one on the disk.
+                                PART_NUM=$(comm -13 <(echo "$NUMS_BEFORE") <(list_part_nums "$DISK") | head -n 1)
+                                PART=""
+                                [[ -n "$PART_NUM" ]] && PART=$(get_partition_path "$DISK" "$PART_NUM")
+
+                                if [[ -z "$PART" ]] || [[ ! -b "$PART" ]]; then
+                                    echo "The partition was created, but its device couldn't be found, so it was NOT formatted."
+                                    echo "Check 'Disk Info' and use 'Format Partition' once it shows up."
+                                else
+                                    if [[ "$IS_ESP" == "y" ]]; then
+                                        parted -s "$DISK" set "$PART_NUM" esp on
+                                    fi
+
+                                    case "$FS_TYPE" in
+                                        ext4)  mkfs.ext4 -F "$PART" ;;
+                                        xfs)   mkfs.xfs -f "$PART" ;;
+                                        fat32) mkfs.vfat -F 32 "$PART" ;;
+                                        ntfs)  mkfs.ntfs -f "$PART" ;;
+                                        none)  echo "Partition created without formatting." ;;
+                                    esac
+                                    echo "Partition $PART successfully configured."
+                                fi
+                            fi
                         fi
                     fi
-                fi
-                ;;
+                    ;;
 
-            "Restore Disk Image")
-                echo "=== Restore Disk Image to $DISK ==="
-                read -r -e -p "Enter source image file path: " IMG_PATH
-                if [[ -n "$IMG_PATH" ]]; then
-                    if [[ -f "$IMG_PATH" ]]; then
-                        if ensure_disk_unmounted "$DISK"; then
-                            echo "WARNING: Restoring will OVERWRITE ALL EXISTING DATA on $DISK ($DISK_LINE)."
+                "Create Partition Table (GPT/MBR)")
+                    create_partition_table "$DISK"
+                    ;;
+
+                "Format Partition")
+                    PART=$(select_partition "$DISK")
+                    if [[ -n "$PART" ]]; then
+                        if ensure_unmounted "$PART"; then
+                            FS=$(printf "ext4\nxfs\nfat32\nntfs" | fzf --prompt="Select Filesystem > " || true)
+                            if [[ -n "$FS" ]]; then
+                                if confirm "FORMAT $PART as $FS? ALL DATA WILL BE LOST."; then
+                                    case "$FS" in
+                                        "fat32") mkfs.vfat -F 32 "$PART" ;;
+                                        "ntfs")  mkfs.ntfs -f "$PART" ;;
+                                        "xfs")   mkfs.xfs -f "$PART" ;;
+                                        "ext4")  mkfs.ext4 -F "$PART" ;;
+                                    esac
+                                    echo "Successfully formatted $PART as $FS."
+                                fi
+                            fi
+                        fi
+                    fi
+                    ;;
+
+                "Label Filesystem")
+                    PART=$(select_partition "$DISK")
+                    [[ -n "$PART" ]] && label_filesystem "$PART"
+                    ;;
+
+                "Take Ownership")
+                    PART=$(select_partition "$DISK")
+                    [[ -n "$PART" ]] && take_ownership "$PART"
+                    ;;
+
+                "Check / Repair Filesystem")
+                    PART=$(select_partition "$DISK")
+                    [[ -n "$PART" ]] && check_repair_fs "$PART"
+                    ;;
+
+                "Create Tar Dump (OS Backup)")
+                    PART=$(select_partition "$DISK")
+                    [[ -n "$PART" ]] && create_tar_dump "$PART"
+                    ;;
+
+                "Restore Tar Dump")
+                    PART=$(select_partition "$DISK")
+                    [[ -n "$PART" ]] && restore_tar_dump "$PART"
+                    ;;
+
+                "Wipe Storage (Disk / Partition)")
+                    wipe_storage "$DISK"
+                    ;;
+
+                "Delete Partition")
+                    PART=$(select_partition "$DISK")
+                    if [[ -n "$PART" ]]; then
+                        if ensure_unmounted "$PART"; then
+                            NUM=$(echo "$PART" | grep -o '[0-9]*$')
+                            if confirm "DELETE $PART? This is irreversible."; then
+                                parted -s "$DISK" rm "$NUM"
+                                partprobe "$DISK" 2>/dev/null || true
+                                udevadm settle
+                                echo "Deleted partition $PART."
+                            fi
+                        fi
+                    fi
+                    ;;
+
+                "Toggle ESP/Boot Flag")
+                    PART=$(select_partition "$DISK")
+                    if [[ -n "$PART" ]]; then
+                        NUM=$(echo "$PART" | grep -o '[0-9]*$')
+                        CURRENT_FLAGS=$(parted -m -s "$DISK" print | awk -F: -v n="$NUM" '$1 == n { f = $NF; sub(/;$/, "", f); gsub(/ /, "", f); print f }')
+
+                        if [[ ",$CURRENT_FLAGS," == *",esp,"* ]]; then
+                            ACTION_FLAG="off"
+                        else
+                            ACTION_FLAG="on"
+                        fi
+
+                        if confirm "Set 'esp' flag to '$ACTION_FLAG' on $PART?"; then
+                            parted -s "$DISK" set "$NUM" esp "$ACTION_FLAG"
+                            echo "Partition $PART 'esp' flag set to $ACTION_FLAG."
+                        fi
+                    fi
+                    ;;
+
+                "Create Disk Image (Backup)")
+                    echo "=== Create Disk Image from $DISK ==="
+                    if ensure_disk_unmounted "$DISK"; then
+                        read -r -e -p "Enter destination image file path (e.g., /mnt/backup.img.gz): " IMG_PATH
+                        if [[ -n "$IMG_PATH" ]]; then
+                            IMG_DIR=$(dirname "$IMG_PATH")
+                            if [[ -d "$IMG_DIR" ]]; then
+                                CONFIRM_WRITE=true
+                                if [[ -f "$IMG_PATH" ]]; then
+                                    confirm "File '$IMG_PATH' already exists. Overwrite?" || CONFIRM_WRITE=false
+                                fi
+
+                                if [[ "$CONFIRM_WRITE" == "true" ]]; then
+                                    FORMAT=$(printf "raw (.img)\ngzip (.img.gz)\nbzip2 (.img.bz2)\nxz (.img.xz)\nzstd (.img.zst)\n7z (.img.7z)" | fzf --prompt="Select Compression Format > " || true)
+                                    if [[ "$FORMAT" == "7z (.img.7z)" ]] && ! command -v 7z >/dev/null 2>&1; then
+                                        echo "Error: '7z' command not found. Please install p7zip / 7zip."
+                                    elif [[ -n "$FORMAT" ]]; then
+                                        if confirm "Start imaging $DISK to '$IMG_PATH'?"; then
+                                            case "$FORMAT" in
+                                                "raw (.img)")       dd if="$DISK" of="$IMG_PATH" bs=4M status=progress conv=fsync ;;
+                                                "gzip (.img.gz)")   dd if="$DISK" bs=4M status=progress | gzip -c > "$IMG_PATH" ;;
+                                                "bzip2 (.img.bz2)") dd if="$DISK" bs=4M status=progress | bzip2 -c > "$IMG_PATH" ;;
+                                                "xz (.img.xz)")     dd if="$DISK" bs=4M status=progress | xz -c > "$IMG_PATH" ;;
+                                                "zstd (.img.zst)")  dd if="$DISK" bs=4M status=progress | zstd -c > "$IMG_PATH" ;;
+                                                "7z (.img.7z)")
+                                                    # 7z adds to an existing archive instead of replacing it.
+                                                    rm -f -- "$IMG_PATH"
+                                                    dd if="$DISK" bs=4M status=progress | 7z a -si "$IMG_PATH"
+                                                    ;;
+                                            esac
+                                            echo "Disk image backup created successfully at '$IMG_PATH'."
+                                        fi
+                                    fi
+                                fi
+                            else
+                                echo "Directory '$IMG_DIR' does not exist."
+                            fi
+                        fi
+                    fi
+                    ;;
+
+                "Restore Disk Image")
+                    echo "=== Restore Disk Image to $DISK ==="
+                    read -r -e -p "Enter source image file path: " IMG_PATH
+                    if [[ -n "$IMG_PATH" ]]; then
+                        if [[ ! -f "$IMG_PATH" ]]; then
+                            echo "Error: File '$IMG_PATH' does not exist."
+                        elif [[ "$IMG_PATH" == *.7z ]] && ! command -v 7z >/dev/null 2>&1; then
+                            echo "Error: '7z' command not found. Please install p7zip / 7zip."
+                        elif ensure_disk_unmounted "$DISK"; then
+                            echo "WARNING: Restoring will OVERWRITE ALL EXISTING DATA on $DISK."
                             if confirm "Are you sure you want to write '$IMG_PATH' onto $DISK?"; then
                                 case "$IMG_PATH" in
                                     *.gz)          gzip -dc "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync ;;
                                     *.bz2|*.bzip2) bzip2 -dc "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync ;;
                                     *.xz)          xz -dc "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync ;;
                                     *.zst)         zstd -dc "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync ;;
-                                    *.7z)
-                                        if command -v 7z >/dev/null 2>&1; then
-                                            7z x -so "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync
-                                        else
-                                            echo "Error: '7z' command not found."
-                                        fi
-                                        ;;
+                                    *.7z)          7z x -so "$IMG_PATH" | dd of="$DISK" bs=4M status=progress conv=fsync ;;
                                     *)             dd if="$IMG_PATH" of="$DISK" bs=4M status=progress conv=fsync ;;
                                 esac
                                 partprobe "$DISK" 2>/dev/null || true
@@ -878,29 +979,34 @@ while true; do
                                 echo "Disk image restored successfully to $DISK."
                             fi
                         fi
-                    else
-                        echo "Error: File '$IMG_PATH' does not exist."
                     fi
-                fi
-                ;;
+                    ;;
 
-            "Mount Disk Image")
-                mount_disk_image
-                ;;
+                "Mount Disk Image")
+                    mount_disk_image
+                    ;;
 
-            "Unmount Disk Image")
-                unmount_disk_image
-                ;;
+                "Unmount Disk Image")
+                    unmount_disk_image
+                    ;;
 
-            "Disk Info")
-                clear
-                echo "=== Disk Info: $DISK ==="
-                parted "$DISK" print free
-                echo
-                echo "=== Block Device Details ==="
-                lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
-                ;;
-        esac
+                "Disk Info")
+                    clear
+                    echo "=== Disk Info: $DISK ==="
+                    parted "$DISK" print free
+                    echo
+                    echo "=== Block Device Details ==="
+                    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
+                    ;;
+            esac
+            exit 0
+        )
+        ACTION_RC=$?
+        set -e
+        if [[ $ACTION_RC -ne 0 ]]; then
+            echo
+            echo "The operation failed (exit code $ACTION_RC). Nothing more was done."
+        fi
 
         echo
         read -r -p "Press Enter to return to menu..." _
