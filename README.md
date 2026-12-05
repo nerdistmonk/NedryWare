@@ -85,10 +85,8 @@ MD5 detects accidental corruption, not deliberate tampering.
 - **charmapme** - Search Unicode characters by name and copy one to the clipboard. Needs `python` and `wl-clipboard`.
 - **glxgears-vulkan** - Runs a quick Vulkan graphics test with `vkmark`.
 
-## PDFs, comics and documents
+## PDFs and documents
 
-- **tuipdf** - Turns each page of a PDF into an image and opens them in `swayimg`.
-- **tuicomic** - Extracts a `.cbz` or `.cbr` comic and opens its pages in `swayimg`.
 - **macpdf** - Converts a PDF to an older PDF 1.3 that classic Mac OS can open. Writes `output.pdf`.
 - **optimypdf** - Shrinks every PDF in the current folder by re-rendering its pages as JPEGs (120 DPI by default). Results go in `output/`.
 - **pdf2png** - Saves each page of a PDF as a PNG.
@@ -104,11 +102,6 @@ MD5 detects accidental corruption, not deliberate tampering.
 - **catchat** - Direct computer-to-computer chat over `nc`, with simple file sending (`/send <file>`). One side runs `catchat listen [port]`, the other `catchat connect <ip> [port]`. Needs `openbsd-netcat`.
 - **pyserver** - Shares a folder over HTTP on port 64999 using Python.
 - **wgethttp** - Saves a web page, plus the pages it links to on the same site, for offline viewing. Run `wgethttp [depth] <address>`; depth is how many links deep to follow (default 1). Needs `wget`.
-
-## Fixes for running programs
-
-- **qtwayfix** - Runs a Qt program with settings that make it work under Wayland.
-- **x11fix** - Runs an SDL program using X11 (XWayland) instead of Wayland.
 
 ## License
 
