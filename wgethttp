@@ -1,6 +1,22 @@
 #!/bin/bash
-read site
-echo Enter Main Site Address
-read site2
-echo Enter full address to copy
-wget --random-wait -D "$site" -k -nc -np --restrict-file-names=windows -r -l=1 -p -e robots=off -U mozilla "$site2" WHO_Model_List_of_Essential_Medicines
+# Download a web page and the pages it links to, for offline viewing.
+# Usage: wgethttp [depth] <address>   (depth defaults to 1)
+
+if [ $# -eq 2 ]; then
+    level=$1
+    url=$2
+elif [ $# -eq 1 ]; then
+    level=1
+    url=$1
+else
+    echo "Usage: wgethttp [depth] <address>"
+    echo "depth is how many links deep to follow (default 1)."
+    exit 1
+fi
+
+if [[ ! $level =~ ^[1-9][0-9]*$ ]]; then
+    echo "Depth must be a number of 1 or more: $level"
+    exit 1
+fi
+
+wget --random-wait -k -np --restrict-file-names=windows -r -l "$level" -p -e robots=off -U mozilla "$url"
