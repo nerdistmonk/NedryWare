@@ -31,6 +31,30 @@ fi
 
 declare -A line_fonts
 
+# Escape text for RTF into $rtf_out: backslash and braces get a backslash,
+# and non-ASCII characters become \uN? codes (RTF files are not UTF-8).
+rtf_escape() {
+    local LC_ALL=C.UTF-8 s="$1" bs="\\" re=$'[^\x01-\x7f]' c n u prev
+    s=${s//"$bs"/"$bs$bs"}
+    s=${s//"{"/"$bs{"}
+    s=${s//"}"/"$bs}"}
+    while [[ $s =~ $re ]]; do
+        c=${BASH_REMATCH[0]}
+        printf -v n '%d' "'$c"
+        if (( n <= 0xFFFF )); then
+            u="${bs}u$(( n > 32767 ? n - 65536 : n ))?"
+        else
+            # Outside the 16-bit range: write a UTF-16 surrogate pair
+            n=$(( n - 0x10000 ))
+            u="${bs}u$(( 0xD800 + (n >> 10) - 65536 ))?${bs}u$(( 0xDC00 + (n & 0x3FF) - 65536 ))?"
+        fi
+        prev=$s
+        s=${s//"$c"/"$u"}
+        [ "$s" = "$prev" ] && break
+    done
+    rtf_out=$s
+}
+
 # --- Phase 1: Two-Step Range Batch Selection ---
 while true; do
     # Step 1: Pick Start Line
@@ -125,15 +149,17 @@ for ((i=1; i<=total_lines; i++)); do
     fi
 done
 
-rtf_content="{\\rtf1\\ansi\\deff0\n"
+nl=$'\n'
+rtf_content="{\\rtf1\\ansi\\deff0$nl"
 
 # Font Table
-rtf_content+="{\\fonttbl\n"
+rtf_content+="{\\fonttbl$nl"
 for idx in "${!unique_fonts[@]}"; do
     font_name="${unique_fonts[$idx]}"
-    rtf_content+="{\\f${idx}\\fnil ${font_name};}\n"
+    rtf_escape "$font_name"
+    rtf_content+="{\\f${idx}\\fnil ${rtf_out};}$nl"
 done
-rtf_content+="}\n"
+rtf_content+="}$nl"
 
 declare -A font_to_index
 for idx in "${!unique_fonts[@]}"; do
@@ -141,25 +167,24 @@ for idx in "${!unique_fonts[@]}"; do
 done
 
 # Document Body
-rtf_content+="\\pard\\fs24\n"
+rtf_content+="\\pard\\fs24$nl"
 
 for ((i=1; i<=total_lines; i++)); do
     line="${lines[$((i-1))]%$'\r'}"
     if [ -z "$line" ]; then
-        rtf_content+="\\par\n"
+        rtf_content+="\\par$nl"
         continue
     fi
     
     font="${line_fonts[$i]}"
     f_idx="${font_to_index[$font]}"
     
-    # Escape RTF special characters
-    safe_line=$(echo "$line" | sed 's/\\/\\\\/g; s/{/\\{/g; s/}/\\}/g')
+    rtf_escape "$line"
     
-    rtf_content+="{\\f${f_idx} ${safe_line}}\\par\n"
+    rtf_content+="{\\f${f_idx} ${rtf_out}}\\par$nl"
 done
 
-rtf_content+="}\n"
+rtf_content+="}$nl"
 
-echo "$rtf_content" > "$OUTPUT_FILE"
+printf '%s' "$rtf_content" > "$OUTPUT_FILE"
 echo "Success! Word-compatible RTF document saved as: $OUTPUT_FILE"

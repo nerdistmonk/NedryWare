@@ -1,12 +1,24 @@
+#!/bin/bash
 # Monk and Gemini's Renaming Utility
 # Allows for specification of path to execute in
 if [ -n "$1" ]; then
     cd "$1" || { echo "Directory not found: $1"; exit 1; }
 fi
 # Ask the user for the extensions
-read -p "Enter the current extension to change (e.g., rom): " old_ext
-read -p "Enter the new extension (e.g., j64): " new_ext
+read -r -p "Enter the current extension to change (e.g., rom): " old_ext
+read -r -p "Enter the new extension (e.g., j64): " new_ext
 # Execute the action
-for file in *.$old_ext; do
-    mv -- "$file" "${file%.$old_ext}.$new_ext"
+shopt -s nullglob
+files=( *."$old_ext" )
+if [ ${#files[@]} -eq 0 ]; then
+    echo "No .$old_ext files found."
+    exit 1
+fi
+for file in "${files[@]}"; do
+    target="${file%."$old_ext"}.$new_ext"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        echo "Skipped: '$file' ('$target' already exists)"
+        continue
+    fi
+    mv -- "$file" "$target"
 done
