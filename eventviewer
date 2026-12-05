@@ -2,33 +2,35 @@
 
 # Use PID in the state filename to avoid collisions, with safe exit cleanup
 STATE_FILE="/tmp/journal_state_$$"
-echo "false false false" > "$STATE_FILE"
+echo "false false false false" > "$STATE_FILE"
 trap 'rm -f "$STATE_FILE"' EXIT
 
 build_cmd() {
-    read -r x b p < "$STATE_FILE"
+    read -r x e b p < "$STATE_FILE"
     local cmd="journalctl -n 500 --no-pager"
-    [[ "$x" == "true" ]] && cmd="$cmd -rx"
-    [[ "$b" == "true" ]] && cmd="$cmd -rb"
-    [[ "$p" == "true" ]] && cmd="$cmd -rp 4"
+    [[ "$x" == "true" ]] && cmd="$cmd -r"
+    [[ "$e" == "true" ]] && cmd="$cmd -x"
+    [[ "$b" == "true" ]] && cmd="$cmd -b"
+    [[ "$p" == "true" ]] && cmd="$cmd -p 4"
     echo "$cmd"
 }
 
 while true; do
     # Read current state flags for the header
-    read -r x b p < "$STATE_FILE"
+    read -r x e b p < "$STATE_FILE"
 
     # Generate dynamic status indicators for the fzf header
     h_x=$([[ "$x" == "true" ]] && echo "[ON]" || echo "[OFF]")
+    h_e=$([[ "$e" == "true" ]] && echo "[ON]" || echo "[OFF]")
     h_b=$([[ "$b" == "true" ]] && echo "[ON]" || echo "[OFF]")
     h_p=$([[ "$p" == "true" ]] && echo "[ON]" || echo "[OFF]")
     
-    header="[Ctrl-x: Rev $h_x] [Ctrl-b: Boot $h_b] [Ctrl-p: Err $h_p] [Ctrl-c: Clear] | [Enter: Copy] [Esc: Quit]"
+    header="[Ctrl-x: Rev $h_x] [Ctrl-e: Explain $h_e] [Ctrl-b: Boot $h_b] [Ctrl-p: Err $h_p] [Ctrl-c: Clear] | [Enter: Copy] [Esc: Quit]"
 
     # Run fzf with SYSTEMD_COLORS=1 and --ansi to render colors properly
     SELECTION=$(SYSTEMD_COLORS=1 $(build_cmd) | fzf --height 100% --reverse --ansi \
         --header="$header" \
-        --expect=ctrl-x,ctrl-b,ctrl-p,ctrl-c)
+        --expect=ctrl-x,ctrl-e,ctrl-b,ctrl-p,ctrl-c)
 
     # Exit if fzf returns nothing (Esc or closed)
     [ -z "$SELECTION" ] && break
@@ -37,12 +39,13 @@ while true; do
     CONTENT=$(sed '1d' <<< "$SELECTION")
 
     case "$KEY" in
-        ctrl-x|ctrl-b|ctrl-p)
+        ctrl-x|ctrl-e|ctrl-b|ctrl-p)
             # Toggle the appropriate flag and save state
             [[ "$KEY" == "ctrl-x" ]] && x=$([[ "$x" == "true" ]] && echo "false" || echo "true")
+            [[ "$KEY" == "ctrl-e" ]] && e=$([[ "$e" == "true" ]] && echo "false" || echo "true")
             [[ "$KEY" == "ctrl-b" ]] && b=$([[ "$b" == "true" ]] && echo "false" || echo "true")
             [[ "$KEY" == "ctrl-p" ]] && p=$([[ "$p" == "true" ]] && echo "false" || echo "true")
-            echo "$x $b $p" > "$STATE_FILE"
+            echo "$x $e $b $p" > "$STATE_FILE"
             ;;
         ctrl-c)
             # Clear kernel ring buffer and rotate/vacuum systemd journal (keeping last 24h)
