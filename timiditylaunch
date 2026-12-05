@@ -1,2 +1,0 @@
-#!/bin/sh
-exec foot -e timidity -iAD -B2,8 -Os1l -s 44100 -x'soundfont /media/DATA/Tools/roland.sf2 order=1' &
