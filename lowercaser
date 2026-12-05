@@ -3,8 +3,13 @@
 # Process each directorys contents before the directory itself
 echo WARNING - DOUBLE CHECK DIRECTORY BEFORE USING
 echo THIS UTILITY CAN DESTROY A SYSTEM, LINUX IS CASE SENSITIVE!
-echo Type "proceed" to continue with action.
-read $confirm
+echo -e "\e[31mYou are about to lowercase files in $PWD\e[0m"
+read -n 1 -r -p "Continue? [y/N] " confirm
+echo
+if [[ ! $confirm =~ ^[Yy]$ ]]; then
+        echo "Stopped. Nothing was renamed."
+        exit 1
+fi
 find * -depth -type d | while read x
 do
         # Translate Caps to Small letters
