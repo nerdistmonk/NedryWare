@@ -96,7 +96,7 @@ MD5 detects accidental corruption, not deliberate tampering.
 - **pdf2txt** - Extracts a PDF's text, keeping the layout, to `<file>.txt`.
 - **txt2word** - Turns a `.txt` file into a Word-compatible `.rtf`, letting you choose fonts for individual lines or ranges of lines.
 - **sortex** - Sorts the lines of text on the Wayland clipboard.
-- **scanman** - Scan with a SANE scanner. Choose the scanner, colour mode, resolution and format (PDF, JPG or PNG); scans are saved to `~/Scans`. Needs `sane` and `fzf`, plus `img2pdf` for PDF output. *Not yet tested with a real scanner.*
+- **scanman** - Scan with a SANE scanner. Choose the scanner, colour mode, resolution and format (PDF, JPG or PNG); scans are saved to `~/Scans`. Needs `sane` and `fzf`, plus `img2pdf` for PDF output. *Tested only with SANE's built-in test scanner, not real hardware.*
 
 ## Network and chat
 
