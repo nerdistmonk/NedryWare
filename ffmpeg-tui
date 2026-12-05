@@ -222,14 +222,20 @@ else
                 channel_arg="-ac 2"
                 ;;
             "Stereo (Forced Discrete"*)
-                channel_arg="-ac 2 -stereo_mode forced"
+                channel_arg="-ac 2"
+                # Only LAME has a joint/discrete stereo switch
+                [[ "$acodec" == libmp3lame* ]] && channel_arg+=" -joint_stereo 0"
                 ;;
             "5.1"*)
                 channel_arg="-ac 6"
                 ;;
             "Custom Channel Layout / Count...")
                 read -rp "Enter FFmpeg channel layout or count (e.g., 1, 2, 5.1, quad, 7.1): " custom_chan
-                [[ -n "$custom_chan" ]] && channel_arg="-ac $custom_chan"
+                if [[ "$custom_chan" =~ ^[0-9]+$ ]]; then
+                    channel_arg="-ac $custom_chan"
+                elif [[ -n "$custom_chan" ]]; then
+                    channel_arg="-ch_layout $custom_chan"
+                fi
                 ;;
         esac
     fi
@@ -248,8 +254,15 @@ echo -e "${C_MAGENTA}========================================${C_RESET}"
 
 total_files=${#files[@]}
 current=1
+failed=()
+
+# ffmpeg exits cleanly on Ctrl+C, so bash would carry on to the next file;
+# note the interrupt and stop the batch instead.
+interrupted=0
+trap 'interrupted=1' INT
 
 for file in "${files[@]}"; do
+    [[ $interrupted -eq 1 ]] && break
     [[ ! -f "$file" ]] && continue
 
     filename=$(basename -- "$file")
@@ -269,8 +282,29 @@ for file in "${files[@]}"; do
     echo -e "\n${C_YELLOW}[${current}/${total_files}] Processing:${C_RESET} ${C_CYAN}$filename${C_RESET} -> ${C_GREEN}$output_file${C_RESET}"
 
     ffmpeg -nostdin -i "$file" $vcodec_args $video_filter_arg $acodec_args $sample_rate_arg $channel_arg $subtitle_arg $extra_movflags "$output_file"
+    status=$?
+
+    if [[ $interrupted -eq 1 ]]; then
+        if [[ $status -ne 0 ]]; then
+            # The output name was unused before this run, so this only removes our partial file
+            rm -f -- "$output_file"
+            echo -e "\n${C_RED}Interrupted. Removed unfinished file:${C_RESET} ${C_CYAN}$output_file${C_RESET}"
+        fi
+        break
+    elif [[ $status -ne 0 ]]; then
+        failed+=("$filename")
+    fi
 
     ((current++))
 done
+
+if [[ $interrupted -eq 1 ]]; then
+    echo -e "${C_YELLOW}Batch stopped.${C_RESET}\n"
+    exit 130
+elif [[ ${#failed[@]} -gt 0 ]]; then
+    echo -e "\n${C_RED}✘ ${#failed[@]} of ${total_files} file(s) failed:${C_RESET}"
+    printf '  %s\n' "${failed[@]}"
+    exit 1
+fi
 
 echo -e "${C_GREEN}✔ Batch processing complete!${C_RESET}\n"

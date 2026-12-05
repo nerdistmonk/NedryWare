@@ -77,7 +77,7 @@ MD5 detects accidental corruption, not deliberate tampering.
   - the container, video and audio codecs, and quality settings;
   - resolution, deinterlacing, sample rate, channels and subtitles.
 
-  It has presets that make QuickTime videos playable on Mac OS 7.6.
+  It has presets that make QuickTime videos playable on Mac OS 7.6. `Ctrl+C` stops the whole batch and deletes the unfinished file; files that fail are listed at the end.
 - **camcord** - Screen recorder for Wayland. Records a region or the full screen as a GIF (saved and copied to the clipboard) or an MP4 with audio (saved to `~/Videos`). It can stop after a set time; otherwise run it again to stop. Needs `wf-recorder`, `slurp`, `ffmpeg`, and optionally `gifsicle`.
 - **sshot** - Select a screen region and save it as `screenshot.png`. Needs `slurp` and `grim`.
 - **gifwall** - Plays a video or GIF fullscreen, looped and muted, with `mpv`.
