@@ -225,10 +225,10 @@ if [ "$1" = "--preview" ]; then
                 gl_fps="60"
                 vk_fps="60"
 
-                # 1. OpenGL Telemetry (glxgears 3-second bounded sample)
+                # 1. OpenGL Telemetry (glxgears prints its first FPS line after 5 seconds)
                 echo -e "\n[1] OpenGL Telemetry (glxgears):"
                 if command -v glxgears &>/dev/null && [ -n "$DISPLAY" ]; then
-                    gears_output=$(timeout 3 glxgears 2>&1)
+                    gears_output=$(timeout 6 glxgears 2>&1)
                     echo "$gears_output"
                     fps_line=$(echo "$gears_output" | grep -i "frames in" | tail -n 1)
                     [ -n "$fps_line" ] && gl_fps=$(echo "$fps_line" | awk '{print $7}')
@@ -242,7 +242,8 @@ if [ "$1" = "--preview" ]; then
                 if command -v vkmark &>/dev/null && [ -n "$DISPLAY" ]; then
                     vk_output=$(vkmark -b shading:duration=5.0 -b desktop:duration=5.0 2>&1)
                     echo "$vk_output" | grep -iE "fps|score"
-                    parsed_vk=$(echo "$vk_output" | grep -i "fps" | tail -n 1 | awk '{print $2}')
+                    # Lines look like "[desktop] duration=5.0: FPS: 9876 FrameTime: 0.101 ms"
+                    parsed_vk=$(echo "$vk_output" | sed -n 's/.*FPS: *\([0-9.]*\).*/\1/p' | tail -n 1)
                     [ -n "$parsed_vk" ] && vk_fps="$parsed_vk"
                     echo "  → Parsed Vulkan FPS: $vk_fps"
                 else
