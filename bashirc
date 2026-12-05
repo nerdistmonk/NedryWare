@@ -14,10 +14,10 @@ clear
 echo -e "\033[36m=== Pathetic IRC Client (Deluxe Color Edition) ===\033[0m"
 echo ""
 
-read -p "Enter your Nickname [ArchUser]: " NICK
+read -r -p "Enter your Nickname [ArchUser]: " NICK
 NICK=${NICK:-ArchUser}
 
-read -p "Enter Channel [#archlinux]: " CHANNEL
+read -r -p "Enter Channel [#archlinux]: " CHANNEL
 CHANNEL=${CHANNEL:-#archlinux}
 
 if [[ "$CHANNEL" != '#'* ]]; then
@@ -32,11 +32,29 @@ FIFO=$(mktemp -u)
 mkfifo "$FIFO"
 exec 3<> "$FIFO"
 
+# Runs on /quit, Ctrl+C or any other exit: say goodbye to the server, stop
+# netcat and remove the FIFO.
+NC_PID=""
+cleanup() {
+    trap - EXIT INT TERM
+    echo "QUIT :Leaving" >&3
+    sleep 0.5
+    [ -n "$NC_PID" ] && kill "$NC_PID" 2>/dev/null
+    exec 3>&-
+    rm -f "$FIFO"
+    clear
+    echo -e "\033[33mDisconnected. Goodbye!\033[0m"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 # Launch a single netcat process:
 # - It reads outbound commands from our FIFO descriptor (3)
-# - Its inbound output is piped directly into our parser loop
-nc "$SERVER" "$PORT" <&3 | while IFS= read -r line; do
-    line="${line//\\r/}" # Strip carriage returns
+# - Its inbound output goes straight into our parser loop
+# Messages are printed with printf '%s' and stripped of control characters,
+# so text people send is shown as typed and can't act as terminal codes.
+nc "$SERVER" "$PORT" <&3 > >(while IFS= read -r line; do
+    line="${line%$'\r'}" # Strip the carriage return IRC puts on every line
     
     # 1. Auto-respond to server PING requests
     if [[ "$line" =~ ^PING ]]; then
@@ -48,36 +66,46 @@ nc "$SERVER" "$PORT" <&3 | while IFS= read -r line; do
 
     # 2. Parse Chat Messages (PRIVMSG)
     if [[ "$line" =~ ^:([^!]+)!.*PRIVMSG[[:space:]]+([^[:space:]]+)[[:space:]]+:(.*)$ ]]; then
-        sender="${BASH_REMATCH[1]}"
+        sender="${BASH_REMATCH[1]//[[:cntrl:]]/}"
         target="${BASH_REMATCH[2]}"
-        msg="${BASH_REMATCH[3]}"
+        msg="${BASH_REMATCH[3]//[[:cntrl:]]/}"
         
         # Ignore private CTCP version requests from services
         [[ "$target" == "$NICK" && "$msg" =~ ^VERSION ]] && continue
 
         if [ "$sender" != "$NICK" ]; then
-            echo -e "\033[2m[$timestamp]\033[0m \033[35m<$sender>\033[0m $msg"
+            printf '\033[2m[%s]\033[0m \033[35m<%s>\033[0m %s\n' "$timestamp" "$sender" "$msg"
         fi
         
     # 3. Parse Joins
     elif [[ "$line" =~ ^:([^!]+)!.*JOIN[[:space:]]+:(.*)$ ]]; then
-        sender="${BASH_REMATCH[1]}"
-        echo -e "\033[2m[$timestamp]\033[32m * $sender has joined $CHANNEL\033[0m"
+        sender="${BASH_REMATCH[1]//[[:cntrl:]]/}"
+        printf '\033[2m[%s]\033[32m * %s has joined %s\033[0m\n' "$timestamp" "$sender" "$CHANNEL"
         
     # 4. Parse Quits / Parts
     elif [[ "$line" =~ ^:([^!]+)!.*(QUIT|PART) ]]; then
-        sender="${BASH_REMATCH[1]}"
-        echo -e "\033[2m[$timestamp]\033[31m * $sender has left\033[0m"
+        sender="${BASH_REMATCH[1]//[[:cntrl:]]/}"
+        printf '\033[2m[%s]\033[31m * %s has left\033[0m\n' "$timestamp" "$sender"
+
+    # 5. Welcome from the server: we're really connected now
+    elif [[ "$line" =~ ^:[^[:space:]]+[[:space:]]+001[[:space:]] ]]; then
+        printf '\n\033[32m✔ Connected to %s as %s! Type your messages below (Ctrl+C or type /quit to exit).\033[0m\n\n' "$CHANNEL" "$NICK"
+
+    # 6. Nickname refused (432 = not allowed, 433 = already in use)
+    elif [[ "$line" =~ ^:[^[:space:]]+[[:space:]]+(432|433)[[:space:]] ]]; then
+        reason="already in use"
+        [ "${BASH_REMATCH[1]}" = 432 ] && reason="not allowed by the server"
+        printf '\n\033[31m✘ Nickname %s is %s. Type /quit and try again with another nickname.\033[0m\n\n' "$NICK" "$reason"
         
-    # 5. Handle Notices cleanly (mute auth spam)
+    # 7. Handle Notices cleanly (mute auth spam)
     elif [[ "$line" =~ ^:[^[:space:]]+[[:space:]]+NOTICE ]]; then
         continue
         
-    # 6. SILENTLY DISCARD ALL OTHER SERVER NOISE (MOTD, numerics, NAMES lists, etc.)
+    # 8. SILENTLY DISCARD ALL OTHER SERVER NOISE (MOTD, numerics, NAMES lists, etc.)
     else
         continue
     fi
-done &
+done) &
 NC_PID=$!
 
 # Send initial handshake commands into the FIFO
@@ -85,15 +113,14 @@ echo "NICK $NICK" >&3
 echo "USER $NICK 8 * :Arch Linux User" >&3
 echo "JOIN $CHANNEL" >&3
 
-echo -e "\n\033[32m✔ Connected to $CHANNEL as $NICK! Type your messages below (Ctrl+C or type /quit to exit).\033[0m\n"
+printf '\n\033[36mConnecting to %s as %s...\033[0m\n' "$SERVER" "$NICK"
 
 # Foreground loop for typing messages
 while true; do
-    read -r user_msg
+    read -r user_msg || break # Ctrl+D or closed input quits like /quit
     [ -z "$user_msg" ] && continue
     
     if [[ "$user_msg" == "/quit" || "$user_msg" == "/exit" ]]; then
-        echo "QUIT :Leaving" >&3
         break
     fi
     
@@ -102,12 +129,5 @@ while true; do
     
     # Print locally with timestamp and styling
     timestamp=$(date +%H:%M:%S)
-    echo -e "\033[2m[$timestamp]\033[0m \033[36m<$NICK>\033[0m $user_msg"
+    printf '\033[2m[%s]\033[0m \033[36m<%s>\033[0m %s\n' "$timestamp" "$NICK" "$user_msg"
 done
-
-# Cleanup on exit
-exec 3>&-
-rm -f "$FIFO"
-kill $NC_PID 2>/dev/null
-clear
-echo -e "\033[33mDisconnected. Goodbye!\033[0m"
