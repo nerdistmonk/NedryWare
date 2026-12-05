@@ -20,7 +20,7 @@ MD5 detects accidental corruption, not deliberate tampering.
 - **renamer** - Changes one file extension to another for every matching file in a folder, e.g. `.rom` to `.j64`. If a file with the new name already exists, it skips that file and says so. Takes an optional folder.
 - **lowercaser** - Renames every file and folder below the current folder to lowercase (handy for Wine). It shows the folder in red and only continues if you press `Y`. Linux names are case-sensitive, so check the folder first. If the lowercase name is already taken, it skips that item and says so.
 - **truncate_names** - Shortens file names longer than 24 characters, keeping the extension. Asks for confirmation first. If two names would shorten to the same name, the second is skipped. Takes an optional folder.
-- **symfixer** - Repairs broken symlinks in a folder by pointing each one at a file of the same name next to the link.
+- **symfixer** - Repairs broken symlinks in a folder by pointing each one at a file of the same name next to the link. If there's no such file, the link is left unchanged and listed as not fixed.
 
 ## Disks and drives
 
@@ -100,7 +100,7 @@ MD5 detects accidental corruption, not deliberate tampering.
 
 - **bashirc** - A minimal IRC client using `nc`, set up for the OFTC network. Asks for a nickname and channel.
 - **catchat** - Direct computer-to-computer chat over `nc`, with simple file sending (`/send <file>`). One side runs `catchat listen [port]`, the other `catchat connect <ip> [port]`. Needs `openbsd-netcat`.
-- **pyserver** - Shares a folder over HTTP on port 64999 using Python.
+- **pyserver** - Shares a folder over HTTP on port 64999 using Python. Run `pyserver [folder]`; with no folder it shares the current one.
 - **wgethttp** - Saves a web page, plus the pages it links to on the same site, for offline viewing. Run `wgethttp [depth] <address>`; depth is how many links deep to follow (default 1). Needs `wget`.
 
 ## License

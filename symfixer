@@ -5,7 +5,13 @@ find "$1" -maxdepth 1 -type l | while read -r link; do
     # relative target from the link's folder, not from where this runs.
     if [ ! -e "$link" ]; then
         filename=$(basename "$target")
-        ln -sf "$filename" "$link"
-        echo "Fixed: $link -> $filename"
+        # Only relink if that file really sits next to the link; otherwise
+        # leave the link alone so its original target isn't lost.
+        if [ -e "$(dirname "$link")/$filename" ]; then
+            ln -sf "$filename" "$link"
+            echo "Fixed: $link -> $filename"
+        else
+            echo "Not fixed: $link (no $filename here)"
+        fi
     fi
 done
