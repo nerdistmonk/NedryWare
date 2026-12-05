@@ -101,7 +101,7 @@ MD5 detects accidental corruption, not deliberate tampering.
 ## Network and chat
 
 - **bashirc** - A minimal IRC client using `nc`, set up for the OFTC network. Asks for a nickname and channel.
-- **catchat** - Direct computer-to-computer chat over `nc`, with simple file sending (`/send <file>`). One side runs `catchat listen [port]`, the other `catchat connect <ip> [port]`.
+- **catchat** - Direct computer-to-computer chat over `nc`, with simple file sending (`/send <file>`). One side runs `catchat listen [port]`, the other `catchat connect <ip> [port]`. Needs `openbsd-netcat`.
 - **pyserver** - Shares a folder over HTTP on port 64999 using Python.
 - **wgethttp** - Saves a web page, plus the pages it links to on the same site, for offline viewing. Run `wgethttp [depth] <address>`; depth is how many links deep to follow (default 1). Needs `wget`.
 

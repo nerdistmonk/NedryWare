@@ -10,9 +10,11 @@ C_RESET="\033[0m"
 
 FIFO=$(mktemp -u)
 mkfifo "$FIFO"
+# The listener stores the connecting side's address here for /send
+PEERFILE="$FIFO.peer"
 
 cleanup() {
-    rm -f "$FIFO"
+    rm -f "$FIFO" "$PEERFILE"
     # Kill any lingering background file transfer listeners
     pkill -P $$ nc 2>/dev/null
     echo -e "\n${C_SYS}[*] Chat session closed.${C_RESET}"
@@ -40,6 +42,12 @@ if [ "$MODE" = "listen" ]; then
 
     nc -l "$PORT" <&3 | while IFS= read -r line; do
         TS=$(date '+%H:%M:%S')
+
+        # The connecting side announces its address when it connects
+        if [[ "$line" == __PEER_ADDR__:* ]]; then
+            echo "${line#__PEER_ADDR__:}" > "$PEERFILE"
+            continue
+        fi
         
         # Check if the incoming message is a file transfer offer
         if [[ "$line" == __FILE_OFFER__:* ]]; then
@@ -74,6 +82,11 @@ elif [ "$MODE" = "connect" ]; then
     echo -e "${C_SYS}[*] Connecting to $IP:$PORT as '$USERNAME'...${C_RESET}"
 
     exec 3<> "$FIFO"
+
+    # Tell the listener which of our addresses reaches it, so it can send files back
+    peer_host=$(getent ahosts "$IP" | awk '{print $1; exit}')
+    my_ip=$(ip route get "$peer_host" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i+1); exit }}')
+    [ -n "$my_ip" ] && echo "__PEER_ADDR__:$my_ip" >&3
 
     nc "$IP" "$PORT" <&3 | while IFS= read -r line; do
         TS=$(date '+%H:%M:%S')
@@ -113,6 +126,18 @@ while IFS= read -r -p "$(echo -e "${C_YOU}[$USERNAME]> ${C_RESET}")" line; do
             continue
         fi
         
+        # The connector sends to the address it dialled; the listener
+        # sends to the address the connector announced
+        if [ "$MODE" = "connect" ]; then
+            target_ip="$IP"
+        else
+            target_ip=$(cat "$PEERFILE" 2>/dev/null)
+            if [ -z "$target_ip" ]; then
+                echo -e "${C_SYS}[Error] The other side's address is not known yet.${C_RESET}"
+                continue
+            fi
+        fi
+
         filename=$(basename "$filepath")
         file_port=$((PORT + 100)) # Pick an ephemeral side-channel port
         
@@ -124,15 +149,7 @@ while IFS= read -r -p "$(echo -e "${C_YOU}[$USERNAME]> ${C_RESET}")" line; do
         # 2. Give the peer a brief moment to open their listener, then stream the file
         sleep 0.5
         
-        # If we are the connector, we stream to the peer's IP on the transfer port
-        # If we are the listener, we stream to localhost (or peer IP if known)
-        if [ "$MODE" = "connect" ]; then
-            target_ip="$IP"
-        else
-            target_ip="127.0.0.1" # For local testing; over network, you could auto-detect or prompt
-        fi
-        
-        nc "$target_ip" "$file_port" < "$filepath"
+        nc -N "$target_ip" "$file_port" < "$filepath"
         echo -e "${C_SYS}[System] Transfer complete!${C_RESET}"
         continue
     fi
