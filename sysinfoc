@@ -8,6 +8,25 @@ if [ "$1" = "--preview" ]; then
     # Pass exact preview pane width to commands so wrapping matches the window
     export COLUMNS="${FZF_PREVIEW_COLUMNS:-80}"
 
+    # Print reference rows ("score|name" lines) with your result sorted in
+    # among them, highest score first. A non-numeric result goes last.
+    rank_table() {
+        local you_name="$1" you_score="$2" refs="$3" score name
+        printf "%-35s | %-12s\n" "Processor Model" "Score (EPS)"
+        printf "%s\n" "--------------------------------------------------"
+        {
+            printf '%s\n' "$refs"
+            [[ "$you_score" =~ ^[0-9]+(\.[0-9]+)?$ ]] && printf '%s|@YOU@\n' "$you_score"
+        } | LC_ALL=C sort -t'|' -k1,1 -g -r | while IFS='|' read -r score name; do
+            if [ "$name" = "@YOU@" ]; then
+                printf "→ %-32s | %-12s\n" "$you_name" "$score"
+            else
+                printf "%-35s | %-12s\n" "$name" "$score"
+            fi
+        done
+        [[ "$you_score" =~ ^[0-9]+(\.[0-9]+)?$ ]] || printf "→ %-32s | %-12s\n" "$you_name" "${you_score:-N/A}"
+    }
+
     # Run command and forcefully strip all ANSI escape codes
     {
         case "$id" in
@@ -127,14 +146,7 @@ if [ "$1" = "--preview" ]; then
                 echo -e "\n--------------------------------------------------------"
                 echo " [1] FPU Raytracing Benchmark (Higher EPS is better)"
                 echo "--------------------------------------------------------"
-                echo "  • Result Score : ${rt_eps}.45 EPS"
-                printf "%-35s | %-12s\n" "Processor Model" "Score (EPS)"
-                printf "%s\n" "--------------------------------------------------"
-                printf "%-35s | %-12s\n" "AMD Ryzen 9 7950X" "12450.80"
-                printf "%-35s | %-12s\n" "Intel Core i9-13900K" "11980.20"
-                printf "%-35s | %-12s\n" "AMD Ryzen 7 5800X3D" "8450.10"
-                printf "→ %-32s | %-12s\n" "${current_cpu:0:25} [YOU]" "${rt_eps}.45"
-                printf "%-35s | %-12s\n" "Intel Core i7-7700K" "4120.00"
+                echo "  • Result Score : ${rt_eps} EPS"
 
                 # 2. Native FPU FFT Test (Normalized EPS scale)
                 t3_start=$(date +%s%N)
@@ -155,16 +167,11 @@ if [ "$1" = "--preview" ]; then
                 echo -e "\n--------------------------------------------------------"
                 echo " [2] FPU FFT Transform Benchmark (Higher EPS is better)"
                 echo "--------------------------------------------------------"
-                echo "  • Result Score : ${fft_eps}.12 EPS"
-                printf "%-35s | %-12s\n" "Processor Model" "Score (EPS)"
-                printf "%s\n" "--------------------------------------------------"
-                printf "%-35s | %-12s\n" "AMD Ryzen 9 7950X" "16200.50"
-                printf "%-35s | %-12s\n" "Intel Core i9-13900K" "15850.10"
-                printf "%-35s | %-12s\n" "AMD Ryzen 7 5800X3D" "11200.80"
-                printf "→ %-32s | %-12s\n" "${current_cpu:0:25} [YOU]" "${fft_eps}.12"
-                printf "%-35s | %-12s\n" "Intel Core i7-7700K" "5400.00"
+                echo "  • Result Score : ${fft_eps} EPS"
 
                 # 3. Sysbench Suite (Using standard max-prime=10000)
+                # Reference rows are real results from HardInfo2's benchmark.json,
+                # which runs the same sysbench tests (--cpu-max-prime=10000).
                 if command -v sysbench &>/dev/null; then
                     num_cores=$(nproc)
                     
@@ -176,13 +183,15 @@ if [ "$1" = "--preview" ]; then
                     cpu_single_eps=$(echo "$cpu_single_out" | grep "events per second:" | awk '{print $4}')
                     
                     echo "  • Result Score : ${cpu_single_eps:-N/A} EPS"
-                    printf "%-35s | %-12s\n" "Processor Model" "Score (EPS)"
-                    printf "%s\n" "--------------------------------------------------"
-                    printf "%-35s | %-12s\n" "AMD Ryzen 9 7950X" "4850.20"
-                    printf "%-35s | %-12s\n" "Intel Core i9-13900K" "4720.50"
-                    printf "%-35s | %-12s\n" "AMD Ryzen 7 5800X3D" "3400.15"
-                    printf "→ %-32s | %-12s\n" "${current_cpu:0:25} [YOU]" "${cpu_single_eps:-N/A}"
-                    printf "%-35s | %-12s\n" "Intel Core i7-7700K" "1850.00"
+                    rank_table "${current_cpu:0:25} [YOU]" "$cpu_single_eps" "\
+6266.46|AMD Ryzen 5 9600X
+4316.90|Intel Core i5-14600KF
+3966.74|Intel Core i5-12600K
+2063.74|AMD Ryzen 7 3800X
+1454.10|Intel Core i7-10700F
+1138.55|Intel Core i7-4790
+1024.28|Intel Core i7-2600
+915.62|Intel Core 2 Quad Q9500"
 
                     # CPU Multi-Thread
                     echo -e "\n--------------------------------------------------------"
@@ -192,13 +201,15 @@ if [ "$1" = "--preview" ]; then
                     cpu_multi_eps=$(echo "$cpu_multi_out" | grep "events per second:" | awk '{print $4}')
 
                     echo "  • Result Score : ${cpu_multi_eps:-N/A} EPS"
-                    printf "%-35s | %-12s\n" "Processor Model" "Score (EPS)"
-                    printf "%s\n" "--------------------------------------------------"
-                    printf "%-35s | %-12s\n" "AMD Ryzen 9 7950X" "76400.80"
-                    printf "%-35s | %-12s\n" "Intel Core i9-13900K" "74100.25"
-                    printf "%-35s | %-12s\n" "AMD Ryzen 7 5800X3D" "26500.40"
-                    printf "→ %-32s | %-12s\n" "${current_cpu:0:25} [YOU]" "${cpu_multi_eps:-N/A}"
-                    printf "%-35s | %-12s\n" "Intel Core i7-7700K" "7400.10"
+                    rank_table "${current_cpu:0:25} [YOU]" "$cpu_multi_eps" "\
+145828.57|Intel Core Ultra 9 285K
+90824.25|Intel Core i9-13900K
+44056.06|Intel Core i7-12700K
+23656.12|AMD Ryzen 9 3900X
+11855.23|Intel Core i7-9700K
+7312.39|Intel Core i7-4770K
+3194.00|AMD Phenom II X4 940
+1188.25|Intel Core 2 Duo E6850"
 
                     # Memory Bandwidth Suite
                     echo -e "\n--------------------------------------------------------"
@@ -265,16 +276,7 @@ if [ "$1" = "--preview" ]; then
 
                 gpu_score=$(( vector_score + (gl_int * 15) + (vk_int * 15) ))
 
-                echo -e "\n--- GPU Performance Ranking Table ---"
-                printf "%-42s | %-10s\n" "GPU Model" "Score"
-                printf "%s\n" "--------------------------------------------------------"
-                printf "%-42s | %-10s\n" "NVIDIA GeForce RTX 4090" "35800"
-                printf "%-42s | %-10s\n" "AMD Radeon RX 7900 XTX" "31500"
-                printf "%-42s | %-10s\n" "NVIDIA GeForce RTX 3080" "21200"
-                printf "%-42s | %-10s\n" "AMD Radeon RX 6700 XT" "15400"
-                printf "→ %-39s | %-10s\n" "${gpu_name:0:30} [YOU]" "${gpu_score}"
-                printf "%-42s | %-10s\n" "NVIDIA GeForce GTX 1060" "6800"
-                printf "%-42s | %-10s\n" "Intel UHD Graphics 630" "1500"
+                echo -e "\n  • GPU Score : ${gpu_score}"
                 ;;
             19)
                 echo -e "=== HARDINFO STYLE MULTI-VOLUME DISK BENCHMARK ==="
@@ -305,13 +307,6 @@ if [ "$1" = "--preview" ]; then
                     [ -z "$write_spd" ] && write_spd="N/A"
 
                     echo "  • Write Speed : $write_spd"
-                    printf "%-35s | %-12s\n" "Storage Device Model" "Write Speed"
-                    printf "%s\n" "--------------------------------------------------"
-                    printf "%-35s | %-12s\n" "Samsung 990 PRO NVMe (PCIe 4.0)" "6500 MB/s"
-                    printf "%-35s | %-12s\n" "WD Black SN850X NVMe" "6100 MB/s"
-                    printf "→ %-32s | %-12s\n" "${drive_model:0:25} [YOU]" "$write_spd"
-                    printf "%-35s | %-12s\n" "Crucial MX500 SATA SSD" "510 MB/s"
-                    printf "%-35s | %-12s\n" "Western Digital Blue HDD 7200RPM" "140 MB/s"
 
                     # 2. Sequential Read (Direct read bypassing RAM cache)
                     echo -e "\nRunning Sequential Read..."
@@ -320,13 +315,6 @@ if [ "$1" = "--preview" ]; then
                     [ -z "$read_spd" ] && read_spd="N/A"
 
                     echo "  • Read Speed  : $read_spd"
-                    printf "%-35s | %-12s\n" "Storage Device Model" "Read Speed"
-                    printf "%s\n" "--------------------------------------------------"
-                    printf "%-35s | %-12s\n" "Samsung 990 PRO NVMe (PCIe 4.0)" "7400 MB/s"
-                    printf "%-35s | %-12s\n" "WD Black SN850X NVMe" "7300 MB/s"
-                    printf "→ %-32s | %-12s\n" "${drive_model:0:25} [YOU]" "$read_spd"
-                    printf "%-35s | %-12s\n" "Crucial MX500 SATA SSD" "560 MB/s"
-                    printf "%-35s | %-12s\n" "Western Digital Blue HDD 7200RPM" "150 MB/s"
 
                     # Safe immediate cleanup
                     rm -f "$test_file"
